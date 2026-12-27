@@ -1,35 +1,77 @@
-
 name: Build OpenPay IPA
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
+    timeout-minutes: 30
 
-      - name: Build
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract OpenPay source archive
+        shell: bash
         run: |
+          set -euo pipefail
+          ARCHIVE=""
+          for candidate in OpenPay-source-fixed.zip OpenPay-source.zip; do
+            if [[ -f "$candidate" ]]; then
+              ARCHIVE="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$ARCHIVE" ]]; then
+            echo "ERROR: OpenPay-source-fixed.zip or OpenPay-source.zip was not found in the repository root."
+            echo "Repository files:"
+            ls -la
+            exit 1
+          fi
+          echo "Extracting $ARCHIVE"
+          unzip -o "$ARCHIVE" -d .
+          test -d OpenPay.xcodeproj
+          test -d OpenPay
+          test -f OpenPay/OpenPayApp.swift
+
+      - name: Show Xcode project schemes
+        run: xcodebuild -list -project OpenPay.xcodeproj
+
+      - name: Build unsigned iOS app
+        shell: bash
+        run: |
+          set -o pipefail
           xcodebuild \
             -project OpenPay.xcodeproj \
             -scheme OpenPay \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath DerivedData \
             CODE_SIGNING_ALLOWED=NO \
             build
 
-      - name: Package IPA
+      - name: Package unsigned IPA
+        shell: bash
         run: |
+          set -euo pipefail
+          APP_PATH="DerivedData/Build/Products/Release-iphoneos/OpenPay.app"
+          test -d "$APP_PATH"
           mkdir -p Payload
-          cp -R DerivedData/Build/Products/Release-iphoneos/OpenPay.app Payload/
-          zip -r OpenPay-unsigned.ipa Payload
+          cp -R "$APP_PATH" Payload/
+          /usr/bin/zip -qr OpenPay-unsigned.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
         with:
           name: OpenPay-unsigned-IPA
           path: OpenPay-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
